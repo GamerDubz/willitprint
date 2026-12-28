@@ -376,7 +376,7 @@ fn parse(data: &[u8]) -> Result<Print, String> {
     if p.lines.is_empty() {
         return Err("no printing moves found: is this a sliced file (.gcode or .gcode.3mf)?".into());
     }
-    p.fan = (named && watched > 0.0).then(|| blown / watched);
+    p.fan = (named && watched > 0.0).then_some(blown / watched);
     p.cut = if told > 0 && marks < told {
         Some(format!("it has {marks} of {told} layers"))
     } else if (open || p.slicer.starts_with("PrusaSlicer") || p.slicer.starts_with("SuperSlicer"))
