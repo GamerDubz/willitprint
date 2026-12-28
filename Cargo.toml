@@ -8,6 +8,7 @@ keywords = ["3d-printing", "gcode", "stl", "mcp", "wasm"]
 categories = ["command-line-utilities"]
 rust-version = "1.99"
 description = "Check sliced 3D prints for failures before printing"
+exclude = [".github", "bench", "tools"]
 
 [profile.release]
 opt-level = 3

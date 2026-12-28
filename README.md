@@ -17,10 +17,10 @@ on a grid in memory, layer by layer. It also reads models that are not sliced ye
 ## Install
 
 Download the program for Windows, Linux or macOS from the [releases](https://github.com/GamerDubz/willitprint/releases), unpack it and run it.
-Or build it with Rust 1.99 or newer:
+Or install it from [crates.io](https://crates.io/crates/willitprint) with Rust 1.99 or newer:
 
 ```
-cargo install --git https://github.com/GamerDubz/willitprint
+cargo install willitprint
 ```
 
 ## What it checks
