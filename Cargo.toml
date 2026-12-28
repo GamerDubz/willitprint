@@ -1,0 +1,21 @@
+[package]
+name = "willitprint"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/GamerDubz/willitprint"
+keywords = ["3d-printing", "gcode", "stl", "mcp", "wasm"]
+categories = ["command-line-utilities"]
+rust-version = "1.99"
+description = "Check sliced 3D prints for failures before printing"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 2
+debug = 1

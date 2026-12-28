@@ -1,0 +1,36 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - run: bash build.sh
+      - run: cargo test
+      - name: Pack and upload
+        run: |
+          pack=willitprint-${{ github.ref_name }}-${{ matrix.name }}
+          mkdir "$pack" && cp README.md LICENSE "$pack"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/willitprint.exe "$pack" && 7z a "$pack.zip" "$pack" && file="$pack.zip"
+          else
+            cp target/release/willitprint "$pack" && tar czf "$pack.tar.gz" "$pack" && file="$pack.tar.gz"
+          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "$file" --clobber

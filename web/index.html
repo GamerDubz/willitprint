@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>willitprint</title>
+<meta name="description" content="Drop in a 3D model or a sliced print and see whether it will fail, before you print it.">
+<style>
+:root{--bg:#f4f4f1;--panel:#fff;--ink:#1d2226;--dim:#626b72;--line:#dcdedb;--bad:#c62828;--warn:#b36200;--ok:#2b7a3d;--accent:#1f5f8f;--plate:#e6e7e3}
+@media(prefers-color-scheme:dark){:root{--bg:#16191c;--panel:#1f2428;--ink:#e8eaeb;--dim:#9aa4ab;--line:#343b40;--bad:#ff7b72;--warn:#f0a94a;--ok:#74c98a;--accent:#7dbbe6;--plate:#23292d}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Segoe UI",sans-serif;display:grid;grid-template:1fr/1fr 380px}
+main{position:relative;min-width:0;min-height:0;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+aside{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+header{padding:18px 20px 14px;border-bottom:1px solid var(--line)}
+h1{font-size:15px;margin:0;font-weight:600}
+#file{color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#verdict{font-size:24px;font-weight:650;margin:10px 0 0;line-height:1.2}
+.fail{color:var(--bad)}.risky{color:var(--warn)}.ok{color:var(--ok)}
+#list{flex:1;overflow:auto;margin:0;padding:0;list-style:none}
+#list button{all:unset;box-sizing:border-box;display:block;width:100%;padding:13px 20px;border-bottom:1px solid var(--line);cursor:pointer}
+#list button:hover,#list button[aria-current=true]{background:var(--bg)}
+button:focus-visible,label:focus-within,input:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.where{font-size:13px;color:var(--dim);display:flex;justify-content:space-between;gap:12px}
+.what{margin:2px 0}.what::first-letter{text-transform:uppercase}
+.fix{font-size:13px;color:var(--dim)}.fix::first-letter{text-transform:uppercase}
+#turn{padding:13px 20px;border-top:1px solid var(--line)}
+#turn p{margin:2px 0 10px}
+footer{padding:12px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--dim)}
+.act{display:inline-block;padding:9px 16px;border-radius:6px;background:var(--accent);color:var(--panel);font:inherit;font-weight:600;border:0;cursor:pointer}
+.plain{background:none;color:var(--accent);border:1px solid var(--line)}
+#start{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;background:var(--bg)}
+#start h2{font-size:30px;line-height:1.15;margin:0 0 8px;font-weight:650;text-wrap:balance}
+#start p{color:var(--dim);margin:0 auto 20px;max-width:46ch}
+#start .row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+#error{color:var(--bad)!important;margin-top:16px!important}
+#bar{position:absolute;left:20px;right:20px;bottom:16px;display:flex;gap:14px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
+#bar input{flex:1;accent-color:var(--accent);min-width:0}
+#bar output{min-width:15ch;text-align:right}
+body.drag main{outline:3px solid var(--accent);outline-offset:-3px}
+[hidden]{display:none!important}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+@media(max-width:800px){body{grid-template:minmax(45%,1fr) auto/1fr}body:not(.open){grid-template-rows:1fr}aside{border-left:0;border-top:1px solid var(--line);max-height:55vh;overflow:auto}#list{flex:none;overflow:visible}body:not(.open) aside{display:none}}
+body:not(.open){grid-template-columns:1fr}body:not(.open) aside{display:none}
+</style>
+<main>
+  <canvas id="gl" aria-label="3D view of the print. Drag to turn, scroll to zoom."></canvas>
+  <div id="bar"><input id="layer" type="range" min="1" aria-label="Layers shown"><output id="at"></output></div>
+  <div id="start">
+    <h2>Will it print?</h2>
+    <p>Drop in a model (STL, 3MF, OBJ), or a sliced file from Bambu Studio, OrcaSlicer, PrusaSlicer or Cura, to see where the print would fail. The file stays on your computer.</p>
+    <div class="row"><label class="act">Choose a file<input id="pick" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj"></label><button class="act plain" id="demo">Try an example</button></div>
+    <p id="error" role="alert"></p>
+  </div>
+</main>
+<aside>
+  <header><h1 id="file"></h1><p id="verdict" role="status"></p></header>
+  <ul id="list"></ul>
+  <div id="turn" hidden><div class="where">Better way up</div><p id="how"></p><button class="act" id="save">Save the turned model</button></div>
+  <footer><div id="facts"></div><div style="margin-top:10px"><label class="act plain">Another file<input id="pick2" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj"></label></div></footer>
+</aside>
+<script>
+"use strict";
+const DATA=/*DATA*/null;
+const $=i=>document.getElementById(i),dark=matchMedia("(prefers-color-scheme:dark)");
+let engine,view,better;
+
+async function load(){
+  if(!engine)engine=(await WebAssembly.instantiate(await (await fetch("willitprint.wasm")).arrayBuffer(),{})).instance.exports;
+  return engine;
+}
+async function open(name,bytes){
+  $("error").textContent="";
+  try{
+    const e=await load();
+    const at=e.room(bytes.length); // this may move the memory, so look at it only afterwards
+    new Uint8Array(e.memory.buffer,at,bytes.length).set(bytes);
+    e.check();
+    const get=i=>new Uint8Array(e.memory.buffer,e.out(i)>>>0,e.len(i)).slice();
+    const r=JSON.parse(new TextDecoder().decode(get(0)));
+    if(r.error)throw Error(r.error);
+    better=e.len(2)?get(2):null;
+    show(name,r,get(1));
+  }catch(x){
+    engine=x instanceof WebAssembly.RuntimeError?null:engine;
+    const m=x instanceof WebAssembly.RuntimeError?"the file is too large or damaged":x.message;
+    document.body.classList.remove("open");$("start").hidden=false;$("error").textContent=name+": "+m;
+  }
+}
+function show(name,r,lines){
+  $("start").hidden=true;document.body.classList.add("open");
+  $("file").textContent=name;
+  $("verdict").textContent={ok:"Nothing found that would make it fail",risky:"Risky",fail:"It will fail"}[r.verdict];
+  $("verdict").className=r.verdict;
+  $("list").replaceChildren(...r.findings.map(f=>{
+    const li=document.createElement("li"),b=document.createElement("button");
+    const add=(c,t)=>{const d=document.createElement("div");d.className=c;d.textContent=t;b.append(d);return d};
+    const w=add("where",""),s=(t,c)=>{const e=document.createElement("span");e.textContent=t;if(c)e.className=c;w.append(e)};
+    s(f.level=="failure"?"Failure":"Warning",f.level=="failure"?"fail":"risky");s("layer "+f.layer+", "+f.z.toFixed(1)+" mm up");
+    add("what",f.text);add("fix",f.fix);
+    b.onclick=()=>{for(const o of $("list").querySelectorAll("button"))o.setAttribute("aria-current",o==b);view.focus(f)};
+    li.append(b);return li;
+  }));
+  const h=Math.floor(r.seconds/3600),m=Math.floor(r.seconds/60)%60;
+  const size=r.size.map(v=>v.toFixed(0)).join(" x "),model=r.kind=="model",t=r.best_way_up;
+  $("facts").textContent=model?`${size} mm, checked as it lies, solid and without supports${r.support_cm3?`. Supports would fill ${r.support_cm3} cm³`:""}`:`${size} mm, ${r.volume_cm3} cm³ of plastic, about ${h?h+" h ":""}${m} min`;
+  $("turn").hidden=!t;$("save").hidden=!better;
+  if(t)$("how").textContent=`Turn it ${[["X",t.turn_x],["Y",t.turn_y]].filter(v=>v[1]).map(v=>`${v[1]}° around ${v[0]}`).join(", then ")}. ${{ok:"Then nothing is found that would make it fail.",risky:"Then only warnings are left.",fail:`Something can still fail, but supports would fill only ${t.support_cm3} cm³.`}[t.verdict]}`;
+  view??=new View($("gl"));
+  view.load(r,lines);
+}
+
+class View{
+  constructor(c){
+    const g=this.g=c.getContext("webgl2",{antialias:true});this.c=c;
+    if(!g){$("at").textContent="3D needs WebGL 2";return}
+    const make=(v,f)=>{const p=g.createProgram();for(const[t,s]of[[g.VERTEX_SHADER,v],[g.FRAGMENT_SHADER,f]]){const o=g.createShader(t);g.shaderSource(o,"#version 300 es\nprecision highp float;"+s);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(o));g.attachShader(p,o)}g.linkProgram(p);return p};
+    // A line of plastic is a box: top and two sides, 18 corners.
+    this.lines=make(`uniform mat4 m;uniform float h,shown;uniform vec3 part,sup;layout(location=0)in vec4 ab;layout(location=1)in vec2 zw;out vec3 col;
+      void main(){int f=gl_VertexID/6,k=gl_VertexID%6;vec2 q=vec2[](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1))[k];
+      vec2 a=ab.xy*.02,b=ab.zw*.02,d=normalize(b-a+vec2(1e-6,0)),s=vec2(-d.y,d.x);float w=floor(zw.y*.5)*.02*.5,z=zw.x*.02;
+      a-=d*w*.8;b+=d*w*.8;vec2 p=mix(a,b,q.x);vec3 n;
+      if(f==0){p+=s*w*(q.y*2.-1.);n=vec3(0,0,1);}else{float e=f==1?1.:-1.;p+=s*w*e;z-=h*q.y;n=vec3(s*e,0);}
+      gl_Position=m*vec4(p,z,1);
+      float l=.52+.3*max(0.,n.z)+.36*max(0.,dot(n,normalize(vec3(-.5,-.8,.3))))+.1*abs(d.x);
+      col=(mod(zw.y,2.)>.5?sup:part)*l*(z>shown-h*1.5?1.12:1.);}`,`in vec3 col;out vec4 o;void main(){o=vec4(col,1);}`);
+    this.flat=make(`uniform mat4 m;layout(location=0)in vec3 p;void main(){gl_Position=m*vec4(p,1);}`,`uniform vec4 col;out vec4 o;void main(){o=col;}`);
+    this.dots=make(`uniform mat4 m;uniform float px;layout(location=0)in vec4 p;out float s;void main(){gl_Position=m*vec4(p.xyz,1);gl_PointSize=px;s=p.w;}`,`uniform vec3 bad,warn;in float s;out vec4 o;void main(){float r=length(gl_PointCoord-.5)*2.;if(r>1.||r<.74)discard;o=vec4(s>.5?bad:warn,1);}`);
+    this.buf=[0,1,2].map(()=>g.createBuffer());this.u=(p,n)=>g.getUniformLocation(p,n);
+    let last=new Map,pinch=0;
+    c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);last.set(e.pointerId,e)};
+    c.onpointerup=c.onpointercancel=e=>{last.delete(e.pointerId);pinch=0};
+    c.onpointermove=e=>{const p=last.get(e.pointerId);if(!p)return;const dx=e.clientX-p.clientX,dy=e.clientY-p.clientY;last.set(e.pointerId,e);
+      if(last.size==2){const[a,b]=[...last.values()],d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);if(pinch)this.far*=pinch/d;pinch=d}
+      else if(e.shiftKey||e.buttons&6){const k=this.far/c.clientHeight*.9,s=Math.sin(this.a),o=Math.cos(this.a);this.t[0]-=(o*dx)*k;this.t[1]-=(s*dx)*k;this.t[2]+=dy*k}
+      else{this.a-=dx*.008;this.e=Math.max(-1.5,Math.min(1.55,this.e+dy*.008))}
+      this.goal=null;this.ask()};
+    c.oncontextmenu=e=>e.preventDefault();
+    c.addEventListener("wheel",e=>{e.preventDefault();this.far*=Math.exp(e.deltaY*.0012);this.goal=null;this.ask()},{passive:false});
+    $("layer").oninput=()=>this.ask();
+    new ResizeObserver(()=>this.ask()).observe(c);dark.addEventListener("change",()=>this.ask());
+  }
+  load(r,b){
+    const g=this.g;if(!g)return;this.r=r;this.n=b.length/12;
+    // Where each layer ends, from the heights in the lines.
+    const v=new Uint16Array(b.buffer,b.byteOffset,b.length/2);this.end=[];this.z=[];
+    for(let i=0;i<this.n;i++){const z=v[i*6+4];if(z!==this.last||!i){if(i)this.end.push(i);this.z.push(z*.02)}this.last=z}this.end.push(this.n);
+    g.bindBuffer(g.ARRAY_BUFFER,this.buf[0]);g.bufferData(g.ARRAY_BUFFER,v,g.STATIC_DRAW);
+    this.h=Math.max(.05,...this.z.slice(1,60).map((z,i)=>z-this.z[i]).filter(d=>d<1));
+    const[x,y,z]=r.size;this.org=r.corner;
+    const P=12,q=[-P,-P,0,x+P,-P,0,x+P,y+P,0,-P,-P,0,x+P,y+P,0,-P,y+P,0];
+    g.bindBuffer(g.ARRAY_BUFFER,this.buf[1]);g.bufferData(g.ARRAY_BUFFER,new Float32Array(q),g.STATIC_DRAW);
+    g.bindBuffer(g.ARRAY_BUFFER,this.buf[2]);g.bufferData(g.ARRAY_BUFFER,new Float32Array(r.findings.flatMap(f=>[f.x-this.org[0],f.y-this.org[1],f.z,f.level=="failure"?1:0])),g.STATIC_DRAW);
+    this.t=[x/2,y/2,z/2];this.all=Math.hypot(x,y,z);this.far=this.all*1.75+10;this.a=-.6;this.e=.42;this.goal=null;
+    const s=$("layer");s.max=this.end.length;s.value=this.end.length;this.ask();
+  }
+  focus(f){
+    if(!this.g)return;
+    // The layer in the file is not always the one here: go by height.
+    let i=this.z.findIndex(z=>z>=f.z-.011);$("layer").value=i<0?this.end.length:i+1;
+    this.goal={t:[f.x-this.org[0],f.y-this.org[1],f.z],far:Math.max(35,Math.min(this.all*.9,70))};
+    if(matchMedia("(prefers-reduced-motion:reduce)").matches){this.t=this.goal.t;this.far=this.goal.far;this.goal=null}
+    this.ask();
+  }
+  ask(){if(!this.wait&&this.r){this.wait=true;requestAnimationFrame(()=>{this.wait=false;this.draw()})}}
+  draw(){
+    const g=this.g,c=this.c,d=Math.min(devicePixelRatio,2),w=c.clientWidth*d|0,h=c.clientHeight*d|0;
+    if(!w||!h)return;if(c.width!=w||c.height!=h){c.width=w;c.height=h}
+    if(this.goal){const k=.18;let m=0;for(let i=0;i<3;i++){const s=this.goal.t[i]-this.t[i];this.t[i]+=s*k;m+=Math.abs(s)}const s=this.goal.far-this.far;this.far+=s*k;if(m+Math.abs(s)>.2)this.ask();else this.goal=null}
+    const css=getComputedStyle(document.body),rgb=n=>{const v=css.getPropertyValue(n).trim();return[1,3,5].map(i=>parseInt(v.length<5?v[(i+1)/2].repeat(2):v.slice(i,i+2),16)/255)};
+    g.viewport(0,0,w,h);g.clearColor(...rgb("--bg"),1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);g.enable(g.DEPTH_TEST);
+    const m=this.matrix(w/h),i=+$("layer").value-1,use=p=>{g.useProgram(p);g.uniformMatrix4fv(this.u(p,"m"),false,m);return p};
+    for(let k=0;k<2;k++){g.disableVertexAttribArray(k);g.vertexAttribDivisor(k,0)}
+    let p=use(this.flat);g.bindBuffer(g.ARRAY_BUFFER,this.buf[1]);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,g.FLOAT,false,0,0);g.uniform4f(this.u(p,"col"),...rgb("--plate"),1);g.drawArrays(g.TRIANGLES,0,6);
+    p=use(this.lines);g.bindBuffer(g.ARRAY_BUFFER,this.buf[0]);g.enableVertexAttribArray(1);g.vertexAttribPointer(0,4,g.UNSIGNED_SHORT,false,12,0);g.vertexAttribPointer(1,2,g.UNSIGNED_SHORT,false,12,8);g.vertexAttribDivisor(0,1);g.vertexAttribDivisor(1,1);
+    g.uniform1f(this.u(p,"h"),this.h);g.uniform1f(this.u(p,"shown"),this.z[i]);g.uniform3f(this.u(p,"part"),.36,.62,.84);g.uniform3f(this.u(p,"sup"),.74,.71,.64);
+    g.drawArraysInstanced(g.TRIANGLES,0,18,this.end[i]);
+    if(this.r.findings.length){p=use(this.dots);g.disable(g.DEPTH_TEST);g.vertexAttribDivisor(0,0);g.disableVertexAttribArray(1);g.bindBuffer(g.ARRAY_BUFFER,this.buf[2]);g.vertexAttribPointer(0,4,g.FLOAT,false,0,0);g.uniform1f(this.u(p,"px"),30*d);g.uniform3f(this.u(p,"bad"),...rgb("--bad"));g.uniform3f(this.u(p,"warn"),...rgb("--warn"));g.drawArrays(g.POINTS,0,this.r.findings.length)}
+    $("at").textContent=`Layer ${i+1} of ${this.end.length}, ${this.z[i].toFixed(1)} mm`;
+  }
+  matrix(asp){
+    const{a,e,far,t}=this,ce=Math.cos(e),se=Math.sin(e),ca=Math.cos(a),sa=Math.sin(a);
+    const f=[sa*ce,-ca*ce,se]; // towards the eye
+    const r=[ca,sa,0],u=[f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]];
+    const eye=t.map((v,i)=>v+f[i]*far),dot=v=>-(v[0]*eye[0]+v[1]*eye[1]+v[2]*eye[2]);
+    const k=Math.min(1,asp)*2.4,n=far*.02,z=far+this.all*2,A=-(z+n)/(z-n),B=-2*z*n/(z-n),sx=k/asp,o=[];
+    for(let i=0;i<4;i++){const q=i<3?[r[i],u[i],f[i]]:[dot(r),dot(u),dot(f)];o.push(q[0]*sx,q[1]*k,q[2]*A+(i==3?B:0),-q[2])}
+    return new Float32Array(o);
+  }
+}
+
+/** A shelf without supports, sliced here in a few lines. */
+function example(){
+  let o=";Generated with willitprint example\nM104 S205\nM83\n",x0,y0;
+  const sq=(x,y,w,d,h)=>{for(const i of[0,.42]){const a=x+i,b=y+i,c=x+w-i,e=y+d-i;o+=`G0 X${a} Y${b} F9000\n`;for(const[p,q]of[[c,b],[c,e],[a,e],[a,b]]){const l=Math.abs(p-(x0??a))+Math.abs(q-(y0??b));o+=`G1 X${p} Y${q} E${(Math.max(1,Math.max(w,d)*(p==(x0??a)?d/Math.max(w,d):w/Math.max(w,d)))*h*.42/2.405).toFixed(4)} F2400\n`;x0=p;y0=q}x0=y0=undefined}
+    for(let i=1,k=0;i<d-1;i+=h>9?1:.42,k^=1)o+=`G1 X${k?x+w-.8:x+.8} Y${(y+i).toFixed(2)} F9000\nG1 X${k?x+.8:x+w-.8} Y${(y+i).toFixed(2)} E${((w-1.6)*h*.42/2.405).toFixed(4)} F3000\n`};
+  for(let i=0;i<150;i++){const z=((i+1)*.2).toFixed(2);o+=`;LAYER:${i}\nG0 Z${z}\n;TYPE:WALL\n`;sq(90,90,i>99&&i<120?58:22,26,.2)}
+  return new TextEncoder().encode(o);
+}
+
+$("save").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([better],{type:"model/stl"}));a.download=$("file").textContent.replace(/\.[^.]*$/,"")+"-turned.stl";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)};
+const take=f=>f&&f.arrayBuffer().then(b=>open(f.name,new Uint8Array(b)));
+for(const i of["pick","pick2"])$(i).onchange=e=>{take(e.target.files[0]);e.target.value=""};
+$("demo").onclick=()=>open("shelf-example.gcode",example());
+addEventListener("dragover",e=>{e.preventDefault();document.body.classList.add("drag")});
+addEventListener("dragleave",e=>{if(!e.relatedTarget)document.body.classList.remove("drag")});
+addEventListener("drop",e=>{e.preventDefault();document.body.classList.remove("drag");take(e.dataTransfer.files[0])});
+if(DATA){for(const l of document.querySelectorAll("label.act"))l.hidden=true;show(DATA.name,DATA.report,Uint8Array.from(atob(DATA.lines),c=>c.charCodeAt(0)))}
+</script>
+</html>
