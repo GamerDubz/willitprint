@@ -21,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - name: The tag must be the version in Cargo.toml
+        run: '[ "v$(cargo pkgid | sed "s/.*[#@]//")" = "$GITHUB_REF_NAME" ]'
       - run: bash build.sh
       - run: cargo test
       - name: Pack and upload
@@ -34,3 +36,18 @@ jobs:
           fi
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
           gh release upload "$GITHUB_REF_NAME" "$file" --clobber
+  # crates.io knows this workflow (trusted publishing), so there is no token to keep.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

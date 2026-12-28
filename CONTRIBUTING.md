@@ -17,4 +17,14 @@ node bench/bench.mjs                            # speed, and whether any result 
 - `web/willitprint.wasm` is part of the repository, so that `cargo install` works. Commit it when `build.sh` changes it.
 - `AGENTS.md` says which source file does what.
 
+## Releasing
+
+Raise `version` in `Cargo.toml`, run `bash build.sh`, commit, and push a tag with the same version:
+
+```
+git tag v1.0.1 && git push origin master v1.0.1
+```
+
+GitHub then builds the downloads and, when all of them are built, publishes on crates.io.
+
 By contributing you agree that your work is under the MIT license.
