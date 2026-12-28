@@ -62,7 +62,7 @@ body:not(.open){grid-template-columns:1fr}body:not(.open) aside{display:none}
   <div id="start">
     <h2>Will it print?</h2>
     <p>Drop in a model (STL, 3MF, OBJ, GLB), or a sliced file from Bambu Studio, OrcaSlicer, PrusaSlicer or Cura, to see where the print would fail. The file stays on your computer.</p>
-    <div class="row"><label class="act">Choose a file<input id="pick" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj,.glb"></label><button class="act plain" id="demo">Try an example</button></div>
+    <div class="row"><label class="act">Choose a file<input id="pick" type="file" accept=".gcode,.bgcode,.3mf,.gco,.g,.stl,.obj,.glb"></label><button class="act plain" id="demo">Try an example</button></div>
     <p id="error" role="alert"></p>
   </div>
 </main>
@@ -72,7 +72,7 @@ body:not(.open){grid-template-columns:1fr}body:not(.open) aside{display:none}
   <ul id="list"></ul>
   <details id="parts" hidden><summary></summary><ul></ul></details>
   <div id="turn" hidden><div class="where">Better way up</div><p id="how"></p><button class="act" id="save">Save the turned model</button></div>
-  <footer><div id="facts"></div><div style="margin-top:10px"><label class="act plain">Another file<input id="pick2" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj,.glb"></label></div></footer>
+  <footer><div id="facts"></div><div style="margin-top:10px"><label class="act plain">Another file<input id="pick2" type="file" accept=".gcode,.bgcode,.3mf,.gco,.g,.stl,.obj,.glb"></label></div></footer>
 </aside>
 <script>
 "use strict";

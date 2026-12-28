@@ -66,6 +66,13 @@ pub fn has(b: &[u8], want: impl Fn(&str) -> bool) -> bool {
     hit.get()
 }
 
+/// The checksum of ZIP, PNG and binary G-code.
+pub fn crc32(b: &[u8]) -> u32 {
+    !b.iter().fold(!0u32, |c, &b| {
+        (0..8).fold(c ^ b as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 * (c & 1)))
+    })
+}
+
 struct Bits<'a> {
     b: &'a [u8],
     at: usize,

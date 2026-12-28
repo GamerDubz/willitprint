@@ -9,7 +9,7 @@ use willitprint::{Checked, Clearance, Fit, Job, Limits, Print, Report, http, job
 
 const HELP: &str = "willitprint: tells whether a 3D print will fail, before you print it
 
-  willitprint FILE...            check .gcode or sliced .3mf files, or models before slicing
+  willitprint FILE...            check .gcode, .bgcode or sliced .3mf files, or models before slicing
                                  (.stl, .3mf, .obj, .glb); - reads standard input
       --json                     one line of JSON for each file
       --png OUT.png              a picture with the problems ringed (red: failure, orange: warning)
@@ -46,6 +46,17 @@ off-plate    printing past the edge of the plate, when the file names its size
 first-layer  the print starts above the plate
 cold         plastic pushed with the nozzle set under 150 C
 thick-layer  layers thicker than 85% of the nozzle
+below-plate  plastic pushed lower than the plate
+hits-part    the nozzle prints over 1 mm lower than plastic that is already there
+cut-off      the file has fewer layers than it says, or the slicer's last lines are missing
+temperature  a nozzle temperature that the filament is not sold for, when the file names it
+flow         more plastic a second than the filament's setting and a quarter, or else [flow=40 mm3/s]
+stringing    ways of over 5 mm through the air without pulling the plastic back [strings=20 of them]
+fan          PLA without its part fan, or ABS and ASA with it at more than 70%
+changes-printer  M303, M500, M502 or M997: tunes a heater, saves or resets settings, or updates the firmware
+
+Arc and wave overhangs, laid at 6 mm/s or less along what is already there, are no finding. macros_not_read lists commands
+such as START_PRINT that the printer explains and the file does not.
 
 A model that is not sliced yet (.stl, .3mf, .obj, .glb) is checked as solid plastic in 0.2 mm layers, the way it lies and
 without supports: floating, overhang, long-bridge, tips-over and weak-grip as above, and
@@ -77,10 +88,10 @@ not-the-model  another height or width; turned on the plate is fine
 missing-part   another number of things on the plate
 
 It reads what the file tells. It cannot see wet filament, a dirty plate, a clogged nozzle or a wrong first-layer height.
-floating, overhang, tips-over, off-plate, first-layer and cold are measured; weak-grip, too-quick and narrow-gap are rules of thumb.
+floating, overhang, tips-over, off-plate, first-layer and cold are measured; weak-grip, too-quick, narrow-gap, temperature, flow, stringing and fan are rules of thumb.
 ";
 
-const TOOLS: &str = r#"[{"name":"check","description":"Check a 3D print for failures before printing: a sliced file (.gcode, sliced .3mf) or a model before slicing (.stl, .3mf, .obj, .glb). Finds parts that start in mid-air, ledges, long bridges, tipping over, weak grip, soft layers; in models also thin walls, narrow gaps, open meshes and the best way up. Can also check against a printer, measure how parts fit, and compare a sliced file with its model. Returns JSON: verdict (ok, risky, fail) and findings with layer, position, measured value and fix.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"the file"},"gcode":{"type":"string","description":"G-code text, instead of path"},"material":{"type":"string","description":"PLA, PETG, ABS..., when the file does not say"},"limits":{"type":"object","description":"changed limits, such as {\"overhang\":\"4,10\"}; see spec","additionalProperties":{"type":"string"}},"printer":{"description":"a printer to check against: a key such as a1 (spec lists them) or {bed_mm:[x,y,z],nozzle_mm}","type":["string","object"]},"each":{"type":"boolean","description":"check the parts of a model one by one"},"fits":{"type":"array","items":{"type":"string"},"description":"gaps to measure between named parts, such as \"Lid,Box=slide\"; press, snug, slide or free"},"clearance_mm":{"type":"object","description":"gap at each side for a fit, such as {\"slide\":0.15}","additionalProperties":{"type":"number"}},"model":{"type":"string","description":"for a sliced file: path of the model it should be"},"picture":{"type":"boolean","description":"also return a picture with the problems ringed"}}},"annotations":{"readOnlyHint":true}},{"name":"spec","description":"What is checked and the limits that can be changed","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]"#;
+const TOOLS: &str = r#"[{"name":"check","description":"Check a 3D print for failures before printing: a sliced file (.gcode, .bgcode, sliced .3mf) or a model before slicing (.stl, .3mf, .obj, .glb). Finds parts that start in mid-air, ledges, long bridges, tipping over, weak grip, soft layers, wrong temperatures, flow and cut-off files; in models also thin walls, narrow gaps, open meshes and the best way up. Can also check against a printer, measure how parts fit, and compare a sliced file with its model. Returns JSON: verdict (ok, risky, fail) and findings with layer, position, measured value and fix.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"the file"},"gcode":{"type":"string","description":"G-code text, instead of path"},"material":{"type":"string","description":"PLA, PETG, ABS..., when the file does not say"},"limits":{"type":"object","description":"changed limits, such as {\"overhang\":\"4,10\"}; see spec","additionalProperties":{"type":"string"}},"printer":{"description":"a printer to check against: a key such as a1 (spec lists them) or {bed_mm:[x,y,z],nozzle_mm}","type":["string","object"]},"each":{"type":"boolean","description":"check the parts of a model one by one"},"fits":{"type":"array","items":{"type":"string"},"description":"gaps to measure between named parts, such as \"Lid,Box=slide\"; press, snug, slide or free"},"clearance_mm":{"type":"object","description":"gap at each side for a fit, such as {\"slide\":0.15}","additionalProperties":{"type":"number"}},"model":{"type":"string","description":"for a sliced file: path of the model it should be"},"picture":{"type":"boolean","description":"also return a picture with the problems ringed"}}},"annotations":{"readOnlyHint":true}},{"name":"spec","description":"What is checked and the limits that can be changed","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]"#;
 
 const PAGE: &str = include_str!("../web/index.html");
 const WASM: &[u8] = include_bytes!("../web/willitprint.wasm");
@@ -109,7 +120,19 @@ fn set(lim: &mut Limits, name: &str, v: &str) -> Result<(), String> {
             lim.cooling = n[0];
             return Ok(());
         }
-        _ => return Err(format!("no limit {name}; there are overhang, bridge, floating, grip, cooling, wall and gap")),
+        "flow" => {
+            lim.flow = n[0];
+            return Ok(());
+        }
+        "strings" => {
+            lim.strings = n[0];
+            return Ok(());
+        }
+        _ => {
+            return Err(format!(
+                "no limit {name}; there are overhang, bridge, floating, grip, cooling, wall, gap, flow and strings"
+            ));
+        }
     };
     pair[0] = n[0];
     // One number moves the warning, and the failure with it if that would come first.

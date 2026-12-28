@@ -28,6 +28,10 @@ pub struct Limits {
     pub wall: [f32; 2],
     /// For models: gaps narrower than this may close up, in mm.
     pub gap: f32,
+    /// Plastic pushed in a second, in mm3.
+    pub flow: f32,
+    /// Ways through the air without pulling the plastic back.
+    pub strings: f32,
 }
 impl Limits {
     pub fn of(material: &str) -> Self {
@@ -35,7 +39,17 @@ impl Limits {
             m if m.starts_with("ABS") || m.starts_with("ASA") || m.starts_with("PC") => 2.0,
             _ => 3.0,
         };
-        Limits { overhang: [3.0, 8.0], bridge: [40.0, 100.0], floating: [0.3, 2.0], grip: [1.2, 4.0], cooling, wall: [0.4, 0.1], gap: 0.25 }
+        Limits {
+            overhang: [3.0, 8.0],
+            bridge: [40.0, 100.0],
+            floating: [0.3, 2.0],
+            grip: [1.2, 4.0],
+            cooling,
+            wall: [0.4, 0.1],
+            gap: 0.25,
+            flow: 40.0,
+            strings: 20.0,
+        }
     }
 }
 
@@ -312,6 +326,8 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
     let tile = ((lim.overhang[0] / CELL / 1.42) as u32 + 1).ilog2();
     let mut tiles = vec![0u32; ((w >> tile) + 1) * ((h >> tile) + 1)];
     let mut stamp = 0;
+    // Ways that may leave strings: how many, the longest of them, where.
+    let (mut drag, mut threads) = (0, (0usize, 0f32, 0usize, [0f32; 2]));
     let mut soft = (0usize, f32::MAX, 0usize);
     // Jobs that never use a parallel batch need only one grid. Keep batch
     // drawing for the entire job if any batch is big enough to run in parallel.
@@ -349,6 +365,23 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
             let (from, to) = (r.from as usize, r.to as usize);
             let (top, body) = (&g.top[from..to], &g.body[from..to]);
             let hang = top.iter().map(|&t| (t < on) as u32).sum::<u32>();
+            // Support counts as 0.5 mm higher than it is.
+            if let Some(i) = top.iter().position(|&t| t > l.z + 1.0) {
+                let by = top[i] - l.z;
+                found.add(
+                    "hits-part",
+                    Level::Failure,
+                    n,
+                    l.z,
+                    g.xy(r.from + i as u32),
+                    by,
+                    "mm",
+                    format!(
+                        "the nozzle prints {by:.1} mm lower than plastic that is already there"
+                    ),
+                    "print the objects in another order, or further apart",
+                );
+            }
             r.hang = hang;
             q.hang += hang;
             // Nearly every run lies on one body all along.
@@ -413,7 +446,7 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
                             group.push(v as u32);
                         }
                     }
-                    overhangs(&g, sheet, on, &mut near, &mut group, (n, l), &mut found);
+                    overhangs(&g, sheet, on, &mut near, &mut group, (n, l), p, &mut found);
                     group.drain(..).for_each(|c| near[c as usize] = 0);
                 }
             }
@@ -442,6 +475,21 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
                 stand(b, l.z, n, &dirs);
             }
         }
+        while let Some(&(at, a, b)) = p.drags.get(drag).filter(|d| d.0 as usize <= n) {
+            drag += 1;
+            let air = if at as usize == n {
+                air(&g, sheet, a, b, h)
+            } else {
+                0.0
+            };
+            if air > 5.0 {
+                threads.0 += 1;
+                if air > threads.1 {
+                    (threads.1, threads.2, threads.3) =
+                        (air, n, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                }
+            }
+        }
         let support = lines.iter().any(|k| k.support);
         for r in &runs {
             let (from, to) = (r.from as usize, r.to as usize);
@@ -455,7 +503,13 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
         }
         sheet.runs = runs;
     }
-    let roots: Vec<_> = (0..bodies.len()).filter(|&i| parent[i] == i as u32 && bodies[i].foot[0] > 0.0).collect();
+    if threads.0 as f32 >= lim.strings {
+        let (count, far, n, at) = threads;
+        found.add("stringing", Level::Warning, n, p.layers[n].z, at, count as f32, "ways", format!("{count} ways through the air, up to {far:.0} mm, without pulling the plastic back: expect strings"), "turn on retraction, also when crossing walls");
+    }
+    let roots: Vec<_> = (0..bodies.len())
+        .filter(|&i| parent[i] == i as u32 && bodies[i].foot[0] > 0.0)
+        .collect();
     for &i in &roots {
         let b = &bodies[i];
         let what = if b.part { "the part" } else { "a support" };
@@ -474,8 +528,218 @@ pub fn check(p: &Print, lim: &Limits) -> Report {
     Report { findings: found.list, size, volume, bodies: roots.iter().filter(|&&i| bodies[i].part).count() }
 }
 
+/// Nozzle temperatures that a filament is sold for, with room on both sides. Rules of thumb.
+const HEAT: [(&str, f32, f32); 8] = [
+    ("PLA", 175.0, 250.0),
+    ("PETG", 205.0, 280.0),
+    ("PCTG", 220.0, 290.0),
+    ("ABS", 210.0, 285.0),
+    ("ASA", 210.0, 285.0),
+    ("TPU", 180.0, 260.0),
+    ("PC", 235.0, 330.0),
+    ("PVA", 170.0, 235.0),
+];
+
+/// How far a way leads through air: over cells that are empty all the way down. Between the lines of an infill a string does no harm.
+fn air(g: &Grid, sheet: &Sheet, a: [f32; 2], b: [f32; 2], rows: usize) -> f32 {
+    let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let steps = (long / CELL).min(4000.0) as usize;
+    let free = (0..=steps)
+        .filter(|&i| {
+            let t = i as f32 / steps.max(1) as f32;
+            let (x, y) = (
+                (a[0] + (b[0] - a[0]) * t - g.org[0]) / CELL,
+                (a[1] + (b[1] - a[1]) * t - g.org[1]) / CELL,
+            );
+            if x < 0.0 || y < 0.0 || x >= (1u32 << g.shift) as f32 || y >= rows as f32 {
+                return true;
+            }
+            let c = ((y as usize) << g.shift) + x as usize;
+            !sheet.has(c) && g.top[c] == 0.0
+        })
+        .count();
+    long * free as f32 / (steps + 1) as f32
+}
+
+/// Is what hangs here laid like an arc or wave overhang: slowly, each line along plastic that is already there?
+fn by_waves(g: &Grid, on: f32, near: &[u32], group: &[u32], p: &Print, l: &Layer) -> bool {
+    let from = p.slow.partition_point(|s| s[1] <= l.from);
+    let slow = || {
+        p.slow[from..]
+            .iter()
+            .take_while(|s| s[0] < l.to)
+            .flat_map(|s| p.lines[s[0].max(l.from)..s[1].min(l.to)].iter())
+    };
+    if slow().next().is_none() {
+        return false;
+    }
+    let mut held: std::collections::HashSet<u32> = group
+        .iter()
+        .copied()
+        .filter(|&c| near[c as usize] == c)
+        .collect();
+    let hanging = group.len() - held.len();
+    let (w, mut wet) = (1i64 << g.shift, std::collections::VecDeque::new());
+    // The longest way with nothing at its side.
+    let (mut alone, mut worst, mut all, mut way, mut last) =
+        (0f32, 0f32, 0usize, 0f32, [f32::NAN; 2]);
+    for k in slow() {
+        if k.a != last {
+            // Another line: all of the one before has set.
+            held.extend(wet.drain(..).map(|x: (f32, u32)| x.1));
+            alone = 0.0;
+        }
+        last = k.b;
+        let long = (k.b[0] - k.a[0]).hypot(k.b[1] - k.a[1]);
+        let steps = (long / CELL).ceil().max(1.0) as usize;
+        for i in 0..steps {
+            let t = (i as f32 + 0.5) / steps as f32;
+            way += long / steps as f32;
+            // What lies more than 3 mm behind the nozzle has set; what is closer cannot hold the line it belongs to.
+            while wet.front().is_some_and(|x| x.0 < way - 3.0) {
+                held.insert(wet.pop_front().unwrap().1);
+            }
+            let (x, y) = (
+                (k.a[0] + (k.b[0] - k.a[0]) * t - g.org[0]) / CELL,
+                (k.a[1] + (k.b[1] - k.a[1]) * t - g.org[1]) / CELL,
+            );
+            let c = ((y as i64) << g.shift) + x as i64;
+            if g.top[c as usize] < on {
+                all += 1;
+                let touches = (-2i64..=2).any(|dy| {
+                    (-2i64..=2).any(|dx| {
+                        dx * dx + dy * dy < 6 && held.contains(&((c + dy * w + dx) as u32))
+                    })
+                });
+                alone = if touches {
+                    0.0
+                } else {
+                    alone + long / steps as f32
+                };
+                worst = worst.max(alone);
+            }
+            for d in [0, -1, 1, -w, w] {
+                wet.push_back((way, (c + d) as u32));
+            }
+        }
+    }
+    // Lines are about 0.4 mm wide, so a filled patch has a cell of the way for every 1.6 cells.
+    worst < 3.0 && all as f32 > hanging as f32 * 0.4
+}
+
 /// What the file alone tells: temperatures, the plate, layer heights.
 fn file_checks(p: &Print, size: &[f32; 6], found: &mut Found) {
+    let corner = [size[0], size[1]];
+    if let Some(why) = &p.cut {
+        let last = p.layers.len() - 1;
+        found.add(
+            "cut-off",
+            Level::Failure,
+            last,
+            p.layers[last].z,
+            corner,
+            p.layers[last].z,
+            "mm",
+            format!("the file stops early: {why}"),
+            "export or copy the file again",
+        );
+    }
+    for (line, what) in &p.changes {
+        found.list.push(Finding {
+            code: "changes-printer",
+            level: Level::Warning,
+            layer: 1,
+            z: 0.0,
+            at: corner,
+            value: *line as f32,
+            unit: "line",
+            text: format!("line {line}: {what}"),
+            fix: "take the line out unless you want that with every print",
+            count: 1,
+            part: None,
+        });
+    }
+    if let Some((line, z)) = p.below {
+        found.add(
+            "below-plate",
+            Level::Failure,
+            0,
+            0.0,
+            corner,
+            -z,
+            "mm",
+            format!("line {line} prints {:.2} mm below the plate", -z),
+            "check the start of the file and the Z offset",
+        );
+    }
+    if let Some((_, lo, hi)) = HEAT
+        .iter()
+        .find(|h| p.material.starts_with(h.0))
+        .filter(|_| p.heat[1] > 0.0)
+    {
+        let out = if p.heat[0] < *lo {
+            Some((p.heat[0], "too cool: layers will not stick well"))
+        } else {
+            (p.heat[1] > *hi).then_some((p.heat[1], "too hot: it will ooze or burn"))
+        };
+        if let Some((t, why)) = out {
+            found.add("temperature", Level::Warning, 0, 0.0, corner, t, "C", format!("{t:.0} C is unusual for {}, {why}", p.material), "use what the maker of the filament says, or choose the right filament in the slicer");
+        }
+    }
+    let most = p.most_flow.map_or(found.lim.flow, |f| f * 1.25);
+    if p.flow.0 > most {
+        let n = p.flow.1;
+        found.add(
+            "flow",
+            Level::Warning,
+            n,
+            p.layers[n].z,
+            p.lines[p.layers[n].from].a,
+            p.flow.0,
+            "mm3/s",
+            format!(
+                "up to {:.0} mm3 of plastic a second is more than {} can melt",
+                p.flow.0,
+                if p.most_flow.is_some() {
+                    "the filament's setting says it"
+                } else {
+                    "most nozzles"
+                }
+            ),
+            "print slower, or with thinner or narrower lines",
+        );
+    }
+    if let Some(fan) = p.fan.filter(|_| p.layers.len() > 10) {
+        if p.material == "PLA" && fan < 0.01 {
+            found.add(
+                "fan",
+                Level::Warning,
+                3,
+                p.layers[3].z,
+                corner,
+                0.0,
+                "%",
+                "PLA is printed without its fan, so ledges and small parts stay soft".into(),
+                "turn the part fan on after the first layers",
+            );
+        } else if (p.material.starts_with("ABS") || p.material.starts_with("ASA")) && fan > 0.7 {
+            found.add(
+                "fan",
+                Level::Warning,
+                3,
+                p.layers[3].z,
+                corner,
+                fan * 100.0,
+                "%",
+                format!(
+                    "{} is printed with the fan at {:.0}% on average, and may split or warp",
+                    p.material,
+                    fan * 100.0
+                ),
+                "run the fan slowly or not at all, except on bridges",
+            );
+        }
+    }
     if let Some((line, t)) = p.cold {
         found.add("cold", Level::Failure, 0, 0.0, [size[0], size[1]], t, "C", format!("line {line} pushes plastic with the nozzle set to {t:.0} C"), "set the nozzle temperature before the first printing move");
     }
@@ -520,7 +784,17 @@ fn cool(n: usize, l: &Layer, at: [f32; 2], run: &mut (usize, f32, usize), found:
 }
 
 /// Measures how far a patch of a layer hangs out over nothing, starting from the held cells in `group`.
-fn overhangs(g: &Grid, sheet: &Sheet, on: f32, near: &mut [u32], group: &mut Vec<u32>, (n, l): (usize, &Layer), found: &mut Found) {
+#[allow(clippy::too_many_arguments)]
+fn overhangs(
+    g: &Grid,
+    sheet: &Sheet,
+    on: f32,
+    near: &mut [u32],
+    group: &mut Vec<u32>,
+    (n, l): (usize, &Layer),
+    p: &Print,
+    found: &mut Found,
+) {
     // Spread from the cells that are held; each cell keeps the one it was reached from.
     let mask = (1i32 << g.shift) - 1;
     // Squared, in cells.
@@ -551,6 +825,9 @@ fn overhangs(g: &Grid, sheet: &Sheet, on: f32, near: &mut [u32], group: &mut Vec
     // The way it was reached may not be the shortest.
     let far = ((group.iter().filter(|&&c| near[c as usize] == c).fold(far.0, |d, &c| d.min(dist(far.1, c))) as f32).sqrt() * CELL, far.1);
     if far.0 < found.lim.overhang[0] {
+        return;
+    }
+    if by_waves(g, on, near, group, p, l) {
         return;
     }
     // Held on two sides it is a bridge: look at which way the held cells around it lie.

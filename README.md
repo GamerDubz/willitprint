@@ -11,7 +11,7 @@ hook.gcode: WILL FAIL
         add supports or a brim, or lay the model down
 ```
 
-It reads the file your printer gets (`.gcode`, or a sliced `.3mf`) from Cura, PrusaSlicer, OrcaSlicer or Bambu Studio, and prints it
+It reads the file your printer gets (`.gcode`, `.bgcode`, or a sliced `.3mf`) from Cura, PrusaSlicer, OrcaSlicer or Bambu Studio, and prints it
 on a grid in memory, layer by layer. It also reads models that are not sliced yet (`.stl`, `.3mf`, `.obj`, `.glb`), and says which way up they print best. One small program, no dependencies, nothing leaves your computer.
 
 ## Install
@@ -47,7 +47,15 @@ codex plugin add willitprint@willitprint
 | tips-over | the weight of the part lies outside its foot |
 | weak-grip | a tall part on a small foot |
 | too-quick | layers so small that they stay soft |
+| stringing | many long ways through the air without pulling the plastic back |
+| temperature, flow, fan | settings that do not go with the filament, when the file names it |
+| hits-part, below-plate | the nozzle runs into the print or the plate |
+| cut-off | the file stops early, as after a broken copy |
+| changes-printer | a command that saves or resets the printer's own settings, or updates its firmware |
 | off-plate, first-layer, cold, thick-layer | mistakes in the file itself |
+
+Arc and wave overhangs, which print ledges without supports by laying each line along the one before, are recognised and not reported.
+Commands such as `START_PRINT` are macros that only the printer knows; `macros_not_read` in the JSON lists them.
 
 For a model that is not sliced yet it checks the first five as well, for solid plastic in 0.2 mm layers, the way the model lies and without
 supports, and also:
@@ -61,7 +69,7 @@ supports, and also:
 | best way up | how to turn the model so that it prints without supports, or with far fewer |
 
 **What it cannot see:** wet filament, a dirty plate, a clogged nozzle, a badly levelled bed. "OK" means that nothing in the file
-makes it fail. `weak-grip`, `too-quick` and `narrow-gap` are rules of thumb; every limit can be changed with `--set`.
+makes it fail. `weak-grip`, `too-quick`, `narrow-gap`, `temperature`, `flow`, `fan` and `stringing` are rules of thumb; every limit can be changed with `--set`.
 
 When a model has several parts, each finding names the part it is on, as the file calls it, and every part is listed with its size, volume
 and surface: pieces, holes through it, open edges.
@@ -139,6 +147,10 @@ Cura 5.4 leaves out walls under 0.1 mm and prints those up to about 0.2 mm thick
 thin walls are warnings.
 For `narrow-gap` there is no such measurement: it is a rule of thumb.
 
+Binary G-code was tried on two pairs of files from the makers of the format, once binary and once as text: the answers were the same.
+The checks of temperature, flow, fan, strings and arc overhangs were tested on made-up files, and none of them says anything on the 39 good and bad
+models, which print in PLA at 205 C. No print was made to test them.
+
 ## Benchmarks
 
 Medians on Windows 11 with a Ryzen 5 2600. "Program" is a whole run of the command line, with starting up and reading the file. "WASM" is
@@ -146,12 +158,12 @@ the browser version, already loaded, in Node 24.
 
 | | Program | WASM |
 |---|---:|---:|
-| Cylinder, sliced (1.4 MB) | 42.7 ms | 30.8 ms |
-| Gyroid infill, sliced (2.7 MB) | 61.0 ms | 66.7 ms |
-| Hook, model | 58.7 ms | 120.2 ms |
-| Cylinder, model | 35.5 ms | 22.4 ms |
-| Large plate, sliced (122 MiB) | 1,132.3 ms | 1,903.5 ms |
-| Size on disk (Windows) | 1,156 KiB | 431 KiB |
+| Cylinder, sliced (1.4 MB) | 39.3 ms | 32.7 ms |
+| Gyroid infill, sliced (2.7 MB) | 60.0 ms | 67.7 ms |
+| Hook, model | 60.0 ms | 126.3 ms |
+| Cylinder, model | 34.8 ms | 23.3 ms |
+| Large plate, sliced (122 MiB) | 1,109.1 ms | 1,956.6 ms |
+| Size on disk (Windows) | 1,210 KiB | 455 KiB |
 
 Run `node bench/bench.mjs` after building. It also checks that no result has changed; every sample is in `bench/results.json`. The inputs are in
 `bench/inputs`, except the large plate: its G-code is too large to keep here, and that case is skipped without it.

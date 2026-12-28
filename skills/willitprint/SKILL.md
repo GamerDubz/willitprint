@@ -12,7 +12,8 @@ Use the MCP tools `check` and `spec`, or the program itself (`willitprint FILE -
 3. For parts that go into each other: `--fit A,B=slide` (press, snug, slide, free). The built-in gaps are starting values; ask whether the user has printed `willitprint coupon`.
 4. Slice with the user's own slicer. willitprint has none.
 5. Check the sliced file with `--model MODEL --printer KEY`: it must be that model, whole, at its own size, and for that printer.
-6. Look at `--png OUT.png` when a finding is not clear.
+6. When `macros_not_read` is there, say that those commands were not checked. `cut-off` means: export the file again, do not repair it.
+7. Look at `--png OUT.png` when a finding is not clear.
 
 Exit code 0 means nothing or only warnings, 1 that it will fail. "OK" says nothing about wet filament or a dirty plate.
 

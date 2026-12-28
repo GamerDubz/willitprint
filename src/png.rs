@@ -8,7 +8,7 @@ pub fn write(w: usize, h: usize, px: &[u8], pal: &[[u8; 3]]) -> Vec<u8> {
         let from = o.len();
         o.extend(kind);
         o.extend(data);
-        let crc = !o[from..].iter().fold(!0u32, |c, &b| (0..8).fold(c ^ b as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 * (c & 1))));
+        let crc = crate::zip::crc32(&o[from..]);
         o.extend(crc.to_be_bytes());
     };
     let mut head = [(w as u32).to_be_bytes(), (h as u32).to_be_bytes()].concat();

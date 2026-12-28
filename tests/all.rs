@@ -55,7 +55,7 @@ fn slice(style: Style, blocks: &[Block]) -> String {
             };
             let mut at = y + 0.2;
             while at < y + d {
-                o += &format!("G0 X{:.3} Y{at:.3} F9000\n", x + 0.2);
+                o += &format!("G10\nG0 X{:.3} Y{at:.3} F9000\nG11\n", x + 0.2);
                 push(&mut o, x + w - 0.2, at, w - 0.4);
                 at += 0.42;
             }
@@ -237,6 +237,7 @@ fn sliced_3mf_and_clear_refusals() {
     let no = |d: &[u8]| read(d).unwrap_err();
     assert!(no(&stored("3D/3dmodel.model", b"<model/>")).contains("not sliced"));
     assert!(no(b"GCDE\x01\0\0\0").contains("binary"));
+    assert!(no(b"GCDE\x02\0\0\0\0\0").contains("version"));
     assert!(no(b"").contains("no printing moves"));
     assert!(no(b"solid cube\nfacet normal 0 0 1\n").contains("no printing moves"));
     assert!(no(b"G1 X9e9 Y99999999 Z.2 E1").contains("outside"));
@@ -514,4 +515,242 @@ fn models_too_large_to_turn_are_still_checked() {
     let c = model(&[block([0.0; 3], [10.0, 10.0, 30.0]), block([0.0, 0.0, 28.0], [450.0, 10.0, 2.0])]);
     assert!(has(&c, "overhang"));
     assert!(c.advice.unwrap().best.is_none());
+}
+
+/// A block of binary G-code: kind, how it is packed, how it is written, its data and the size of that unpacked.
+fn block_of(kind: u16, how: u16, encoding: u16, data: &[u8], size: usize) -> Vec<u8> {
+    let mut o = [kind.to_le_bytes(), how.to_le_bytes()].concat();
+    o.extend((size as u32).to_le_bytes());
+    if how > 0 {
+        o.extend((data.len() as u32).to_le_bytes());
+    }
+    o.extend(encoding.to_le_bytes());
+    o.extend(data);
+    let sum = willitprint::zip::crc32(&o);
+    o.extend(sum.to_le_bytes());
+    o
+}
+
+/// MeatPack: letters it knows take half a byte, others stand behind the byte that announces them.
+fn meatpack(text: &str) -> Vec<u8> {
+    let half = |c: u8| {
+        b"0123456789. \nGX"
+            .iter()
+            .position(|&x| x == c)
+            .map_or(15, |i| i as u8)
+    };
+    let mut o = vec![0xFF, 0xFF, 251];
+    for line in text.split_inclusive('\n') {
+        for p in line.as_bytes().chunks(2) {
+            let b = *p.get(1).unwrap_or(&b'\n');
+            o.push(half(p[0]) | half(b) << 4);
+            o.extend([p[0], b].iter().filter(|&&c| half(c) == 15));
+        }
+    }
+    o
+}
+
+#[test]
+fn binary_gcode_says_the_same_as_text() {
+    let g = slice(Prusa, &[CUBE, ARM]);
+    let (code, notes) = g.split_once("; filament_type").unwrap();
+    let code = code.split_once('\n').unwrap().1;
+    let notes: String = format!("; filament_type{notes}")
+        .lines()
+        .map(|l| l.trim_start_matches("; ").replacen(" = ", "=", 1) + "\n")
+        .collect();
+    // zlib's two bytes, then one stored deflate block, then its checksum.
+    let zlib = [
+        &[0x78, 1, 1][..],
+        &(notes.len() as u16).to_le_bytes(),
+        &(!(notes.len() as u16)).to_le_bytes(),
+        notes.as_bytes(),
+        &[0; 4],
+    ]
+    .concat();
+    let half = code[..code.len() / 2].rfind('\n').unwrap() + 1;
+    let mut d = b"GCDE\x01\0\0\0\x01\0".to_vec();
+    d.extend(block_of(0, 0, 0, b"Producer=PrusaSlicer 2.7.1\n", 27));
+    d.extend(block_of(5, 0, 0, b"\0\0\0\0picture", 7));
+    d.extend(block_of(2, 1, 0, &zlib, notes.len()));
+    let packed = meatpack(&code[..half]);
+    d.extend(block_of(1, 0, 1, &packed, packed.len()));
+    // The state of MeatPack lasts, so the next block needs no command.
+    let rest = &meatpack(&code[half..])[3..];
+    d.extend(block_of(1, 0, 1, rest, rest.len()));
+    let (text, binary) = (
+        run(&g),
+        read(&d)
+            .map(|p| (check(&p, &Limits::of(&p.material)), p))
+            .unwrap(),
+    );
+    assert_eq!(
+        willitprint::to_json(&binary.1, &binary.0),
+        willitprint::to_json(&text.0, &text.1)
+    );
+    let mut bad = d.clone();
+    bad[200] ^= 1;
+    assert!(read(&bad).err().unwrap().contains("damaged"));
+    for n in (10..d.len()).step_by(997) {
+        let _ = read(&d[..n]);
+    }
+}
+
+#[test]
+fn what_the_file_sets_is_looked_at() {
+    let good = slice(Prusa, &[CUBE]);
+    let one = |g: String| {
+        let r = run(&g).1;
+        assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        (r.findings[0].code, r.verdict(), r.findings[0].value)
+    };
+    assert_eq!(
+        one(good.replace("S215", "S190")),
+        ("temperature", "risky", 190.0)
+    );
+    assert_eq!(one(good.replace("S215", "S300")).0, "temperature");
+    assert_eq!(
+        one(format!("M502\n{good}")),
+        ("changes-printer", "risky", 1.0)
+    );
+    // 0.084 mm2 of line at 30 mm/s is 2.5 mm3/s; twenty times as fast is 50.
+    let (code, _, flow) = one(good.replace("F1800", "F36000"));
+    assert!(code == "flow" && (flow - 50.4).abs() < 0.5, "{flow}");
+    assert_eq!(
+        one(good.replace("F1800", "F7200") + "; filament_max_volumetric_speed = 5\n").0,
+        "flow"
+    );
+    assert_eq!(
+        one(good.replace("PETG", "PLA").replace("M83\n", "M83\nM107\n")).0,
+        "fan"
+    );
+    assert!(
+        codes(
+            &good
+                .replace("PETG", "PLA")
+                .replace("M83\n", "M83\nM106 S255\n")
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        one(good
+            .replace("PETG", "ABS")
+            .replace("M83\n", "M83\nM106 P1 S255\nM106 P2 S0\n"))
+        .0,
+        "fan"
+    );
+    // Bambu Lab's second fan does not count.
+    assert!(
+        codes(
+            &good
+                .replace("PETG", "ABS")
+                .replace("M83\n", "M83\nM106 P2 S255\n")
+        )
+        .is_empty()
+    );
+    assert!(codes(&good.replace("G1 Z4.00", "G1 Z2.00")).contains(&"hits-part"));
+    assert_eq!(
+        codes(&good.replace("G1 Z0.20", "G1 Z-0.20"))[0],
+        "below-plate"
+    );
+    let (p, r) = run(&good.replace(
+        "G28\n",
+        "G28\nSTART_PRINT BED=60\nSET_VELOCITY_LIMIT ACCEL=1\nGROUND_CHECK X1 Y1\n",
+    ));
+    assert_eq!(
+        (p.macros, r.verdict()),
+        (vec!["START_PRINT".to_string(), "GROUND_CHECK".into()], "ok")
+    );
+}
+
+#[test]
+fn a_file_that_stops_early_is_found() {
+    let cura = slice(Cura, &[CUBE]).replacen("G92 E0\n", "G92 E0\n;LAYER_COUNT:50\n", 1);
+    assert!(codes(&cura).is_empty());
+    assert_eq!(codes(&cura[..cura.find(";LAYER:30").unwrap()]), ["cut-off"]);
+    let prusa = slice(Prusa, &[CUBE]);
+    assert_eq!(
+        codes(&prusa[..prusa.find("; filament_type").unwrap()]),
+        ["cut-off"]
+    );
+    let orca =
+        |s: &str| slice(Orca, &[CUBE]).replacen("M104", "; EXECUTABLE_BLOCK_START\nM104", 1) + s;
+    assert_eq!(run(&orca("")).0.cut, None);
+    let whole = orca("; EXECUTABLE_BLOCK_END\n");
+    assert_eq!(
+        codes(&whole[..whole.find("; filament_type").unwrap()]),
+        ["cut-off"]
+    );
+}
+
+#[test]
+fn ways_through_the_air_leave_strings() {
+    let two = [CUBE, (140.0, 100.0, 20.0, 20.0, 0.0, 10.0, false)];
+    let g = slice(Cura, &two).replace("G10\n", "");
+    // It goes over once in each layer but the first.
+    let (_, r) = run(&g);
+    assert_eq!(
+        (r.findings[0].code, r.findings[0].value),
+        ("stringing", 49.0),
+        "{:?}",
+        r.findings
+    );
+    assert_eq!(codes(&slice(Cura, &two)), Vec::<&str>::new());
+    assert_eq!(
+        codes(&slice(Prusa, &two).replace("G10\n", "G1 E-1\n")),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn arc_overhangs_are_no_ledges() {
+    // Half circles that grow from the side of the block, each along the one before.
+    let shelf = |speed: u32, inwards: bool| {
+        let mut g = slice(Plain, &[CUBE]) + "G0 Z10.20\nG0 X100.2 Y100.2\n";
+        let mut line = |x: f64, y: f64, long: f64, f: u32| {
+            g += &format!(
+                "G1 X{x:.3} Y{y:.3} E{:.5} F{f}\n",
+                long * 0.2 * 0.42 / 2.405
+            )
+        };
+        for i in 0..24 {
+            line(
+                if i % 2 == 0 { 119.8 } else { 100.2 },
+                100.2 + i as f64 * 0.8,
+                19.6,
+                1800,
+            );
+            line(
+                if i % 2 == 0 { 119.8 } else { 100.2 },
+                100.2 + (i + 1) as f64 * 0.8,
+                0.8,
+                1800,
+            );
+        }
+        let rings: Vec<i32> = if inwards {
+            (1..25).rev().collect()
+        } else {
+            (1..25).collect()
+        };
+        for r in rings {
+            let r = r as f64 * 0.4;
+            for i in 0..=32 {
+                let t = (i as f64 / 32.0 - 0.5) * std::f64::consts::PI;
+                let (x, y) = (119.8 + r * t.cos(), 110.0 + r * t.sin());
+                g += &if i == 0 {
+                    format!("G0 X{x:.3} Y{y:.3}\n")
+                } else {
+                    format!(
+                        "G1 X{x:.3} Y{y:.3} E{:.5} F{}\n",
+                        r * 0.098 * 0.2 * 0.42 / 2.405,
+                        speed * 60
+                    )
+                };
+            }
+        }
+        codes(&g)
+    };
+    assert_eq!(shelf(2, false), Vec::<&str>::new());
+    assert_eq!(shelf(30, false), ["overhang"]);
+    assert_eq!(shelf(2, true), ["overhang"]);
 }

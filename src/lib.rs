@@ -1,5 +1,6 @@
 //! Tells whether a 3D print will fail, before it is printed: from the sliced file, or from the model.
 
+pub mod bgcode;
 pub mod check;
 pub mod gcode;
 #[cfg(not(target_arch = "wasm32"))]
@@ -138,7 +139,7 @@ pub fn to_json(p: &Print, r: &Report) -> String {
             )
         })
         .collect();
-    format!(
+    let mut o = format!(
         r#"{{"verdict":"{}","findings":[{}],"layers":{},"size":[{:.1},{:.1},{:.1}],"corner":[{:.2},{:.2}],"volume_cm3":{:.2},"seconds":{:.0},"parts":{},"material":{},"slicer":{}}}"#,
         r.verdict(),
         list.join(","),
@@ -153,7 +154,29 @@ pub fn to_json(p: &Print, r: &Report) -> String {
         r.bodies,
         quote(&p.material),
         quote(&p.slicer)
-    )
+    );
+    // What a sliced file sets.
+    o.pop();
+    if p.heat[1] > 0.0 {
+        o += &format!(r#","nozzle_c":[{:.0},{:.0}]"#, p.heat[0], p.heat[1]);
+    }
+    if p.flow.0 > 0.0 {
+        o += &format!(r#","peak_flow_mm3_s":{:.1}"#, p.flow.0);
+    }
+    if let Some(f) = p.fan {
+        o += &format!(r#","fan_percent":{:.0}"#, f * 100.0);
+    }
+    if !p.macros.is_empty() {
+        o += &format!(
+            r#","macros_not_read":[{}]"#,
+            p.macros
+                .iter()
+                .map(|m| quote(m))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    o + "}"
 }
 
 /// The report as text.

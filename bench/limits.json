@@ -1,10 +1,10 @@
 {
   "program_bytes": {
-    "windows": 1190000,
-    "linux": 1575000,
-    "macos": 1575000
+    "windows": 1251000,
+    "linux": 1660000,
+    "macos": 1660000
   },
-  "web_gzip_bytes": 170000,
+  "web_gzip_bytes": 180000,
   "slower_percent": 2,
   "one_task_slower_percent": 5,
   "more_memory_percent": 2
