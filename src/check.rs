@@ -60,6 +60,8 @@ pub struct Finding {
     pub fix: &'static str,
     /// How many places like this one it stands for.
     pub count: usize,
+    /// The part it is on, where the file has several.
+    pub part: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -664,7 +666,7 @@ impl Found {
     /// Notes a finding, or counts it with one like it close by and keeps the worse of the two.
     #[allow(clippy::too_many_arguments)]
     fn add(&mut self, code: &'static str, level: Level, layer: usize, z: f32, at: [f32; 2], value: f32, unit: &'static str, text: String, fix: &'static str) {
-        let new = Finding { code, level, layer: layer + 1, z, at, value, unit, text, fix, count: 1 };
+        let new = Finding { code, level, layer: layer + 1, z, at, value, unit, text, fix, count: 1, part: None };
         let close = |f: &&mut Finding| f.code == code && (f.z - z).abs() < 3.0 && (f.at[0] - at[0]).hypot(f.at[1] - at[1]) < 15.0;
         match self.list.iter_mut().rev().take(64).find(close) {
             Some(f) => {

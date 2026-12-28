@@ -28,7 +28,7 @@ jobs:
       - name: Pack and upload
         run: |
           pack=willitprint-${{ github.ref_name }}-${{ matrix.name }}
-          mkdir "$pack" && cp README.md LICENSE "$pack"
+          mkdir "$pack" && cp -r README.md LICENSE skills "$pack"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/willitprint.exe "$pack" && 7z a "$pack.zip" "$pack" && file="$pack.zip"
           else

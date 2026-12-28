@@ -24,7 +24,11 @@ function printFixture(floating) {
   return Buffer.from(lines.join("\n") + "\n");
 }
 
-function wasmOutput(input) {
+function wasmOutput(input, wish) {
+  if (wish) {
+    const text = Buffer.from(JSON.stringify(wish));
+    new Uint8Array(runtime.memory.buffer, runtime.wish(text.length), text.length).set(text);
+  }
   const address = runtime.room(input.length);
   new Uint8Array(runtime.memory.buffer, address, input.length).set(input);
   runtime.check();
@@ -45,7 +49,28 @@ function modelFixture(...boxes) {
   return stl;
 }
 
+/** The same boxes as named objects. */
+function namedFixture(...boxes) {
+  const stl = modelFixture(...boxes);
+  let text = "", n = 0;
+  boxes.forEach((_, i) => {
+    text += `o Part ${i + 1}\n`;
+    for (let t = 0; t < 12; t++) {
+      const at = 84 + (i * 12 + t) * 50 + 12;
+      for (let k = 0; k < 9; k += 3) text += `v ${[0, 1, 2].map((c) => stl.readFloatLE(at + (k + c) * 4)).join(" ")}\n`;
+      text += `f ${n + 1} ${n + 2} ${n + 3}\n`;
+      n += 3;
+    }
+  });
+  return Buffer.from(text);
+}
+
+const pair = namedFixture([0, 0, 0, 20, 20, 5], [5, 5, 12, 8, 8, 20], [5, 20.15, 0, 9, 9, 9]);
 const cases = [
+  { label: "named parts", input: pair, exit: 1, verdict: "fail" },
+  { label: "parts one by one", input: pair, exit: 0, verdict: "ok", args: ["--each", "--printer", "a1"], wish: { each: true, printer: "a1" } },
+  { label: "a fit", input: pair, exit: 0, verdict: "risky", args: ["--each", "--fit", "Part 1,Part 3=free", "--clearance", "free=0.35"], wish: { each: true, fits: ["Part 1,Part 3=free"] } },
+  { label: "too large for the printer", input: modelFixture([0, 0, 0, 260, 30, 10]), exit: 1, verdict: "fail", args: ["--printer", "prusa-mini"], wish: { printer: "prusa-mini" } },
   { label: "plain model", input: modelFixture([0, 0, 0, 20, 30, 10]), exit: 0, verdict: "ok" },
   { label: "model to turn", input: modelFixture([0, 0, 0, 12, 20, 40], [-25, 0, 35, 62, 20, 6]), exit: 1, verdict: "fail" },
   { label: "thin wall and narrow gap", input: modelFixture([0, 0, 0, 20, 20, 2], [5, 10, 1, 10, 0.3, 10], [20.1, 0, 0, 9, 20, 2]), exit: 0, verdict: "risky" },
@@ -56,12 +81,12 @@ const cases = [
 const directory = mkdtempSync(join(tmpdir(), "willitprint-web-parity-"));
 const output = join(directory, "report.html");
 try {
-  for (const { label, input, exit, verdict } of cases) {
-    const result = spawnSync(binary, ["-", "--json", "--html", output], { input, encoding: "utf8", timeout: 15000 });
+  for (const { label, input, exit, verdict, args = [], wish } of cases) {
+    const result = spawnSync(binary, ["-", "--json", "--html", output, ...args], { input, encoding: "utf8", timeout: 15000 });
     if (result.error) throw result.error;
     assert.equal(result.status, exit, `${label}: ${result.stderr || result.stdout}`);
     const { file: _file, ...nativeReport } = JSON.parse(result.stdout);
-    const [report, lines] = wasmOutput(input);
+    const [report, lines] = wasmOutput(input, wish);
     assert.deepStrictEqual(JSON.parse(report), nativeReport, label);
     if (verdict) {
       assert.equal(nativeReport.verdict, verdict, label);

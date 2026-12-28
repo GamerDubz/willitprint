@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "willitprint": {
+      "command": "willitprint",
+      "args": [
+        "mcp",
+        "--local"
+      ]
+    }
+  }
+}

@@ -26,6 +26,17 @@ button:focus-visible,label:focus-within,input:focus-visible{outline:2px solid va
 .where{font-size:13px;color:var(--dim);display:flex;justify-content:space-between;gap:12px}
 .what{margin:2px 0}.what::first-letter{text-transform:uppercase}
 .fix{font-size:13px;color:var(--dim)}.fix::first-letter{text-transform:uppercase}
+#ask{display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap;padding:10px 20px;border-bottom:1px solid var(--line);font-size:13px;color:var(--dim)}
+#ask label{display:flex;gap:8px;align-items:center;min-height:32px}
+select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 8px;max-width:220px}
+select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#ask input{accent-color:var(--accent);width:16px;height:16px;margin:0}
+#parts{border-top:1px solid var(--line);font-size:13px}
+#parts summary{padding:11px 20px;cursor:pointer;color:var(--dim)}
+#parts ul{list-style:none;margin:0;padding:0 20px 12px;max-height:200px;overflow:auto}
+#parts li{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
+#parts li span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#parts li span:last-child{color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
 #turn{padding:13px 20px;border-top:1px solid var(--line)}
 #turn p{margin:2px 0 10px}
 footer{padding:12px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--dim)}
@@ -50,31 +61,42 @@ body:not(.open){grid-template-columns:1fr}body:not(.open) aside{display:none}
   <div id="bar"><input id="layer" type="range" min="1" aria-label="Layers shown"><output id="at"></output></div>
   <div id="start">
     <h2>Will it print?</h2>
-    <p>Drop in a model (STL, 3MF, OBJ), or a sliced file from Bambu Studio, OrcaSlicer, PrusaSlicer or Cura, to see where the print would fail. The file stays on your computer.</p>
-    <div class="row"><label class="act">Choose a file<input id="pick" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj"></label><button class="act plain" id="demo">Try an example</button></div>
+    <p>Drop in a model (STL, 3MF, OBJ, GLB), or a sliced file from Bambu Studio, OrcaSlicer, PrusaSlicer or Cura, to see where the print would fail. The file stays on your computer.</p>
+    <div class="row"><label class="act">Choose a file<input id="pick" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj,.glb"></label><button class="act plain" id="demo">Try an example</button></div>
     <p id="error" role="alert"></p>
   </div>
 </main>
 <aside>
   <header><h1 id="file"></h1><p id="verdict" role="status"></p></header>
+  <div id="ask"><label>Printer <select id="printer"><option value="">Any</option></select></label><label id="alone"><input id="each" type="checkbox">Check each part alone</label></div>
   <ul id="list"></ul>
+  <details id="parts" hidden><summary></summary><ul></ul></details>
   <div id="turn" hidden><div class="where">Better way up</div><p id="how"></p><button class="act" id="save">Save the turned model</button></div>
-  <footer><div id="facts"></div><div style="margin-top:10px"><label class="act plain">Another file<input id="pick2" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj"></label></div></footer>
+  <footer><div id="facts"></div><div style="margin-top:10px"><label class="act plain">Another file<input id="pick2" type="file" accept=".gcode,.3mf,.gco,.g,.stl,.obj,.glb"></label></div></footer>
 </aside>
 <script>
 "use strict";
 const DATA=/*DATA*/null;
 const $=i=>document.getElementById(i),dark=matchMedia("(prefers-color-scheme:dark)");
-let engine,view,better;
+let engine,view,better,last;
+const read=e=>JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer,e.out(0)>>>0,e.len(0))));
 
 async function load(){
   if(!engine)engine=(await WebAssembly.instantiate(await (await fetch("willitprint.wasm")).arrayBuffer(),{})).instance.exports;
+  if($("printer").length<2){
+    engine.printers();
+    for(const p of read(engine))$("printer").add(new Option(p.name,p.key));
+    try{$("printer").value=localStorage.getItem("printer")??""}catch{}
+    if($("printer").selectedIndex<0)$("printer").value="";
+  }
   return engine;
 }
 async function open(name,bytes){
   $("error").textContent="";
   try{
     const e=await load();
+    const wish=new TextEncoder().encode(JSON.stringify({printer:$("printer").value,each:$("each").checked}));
+    const w=e.wish(wish.length);new Uint8Array(e.memory.buffer,w,wish.length).set(wish);
     const at=e.room(bytes.length); // this may move the memory, so look at it only afterwards
     new Uint8Array(e.memory.buffer,at,bytes.length).set(bytes);
     e.check();
@@ -82,6 +104,7 @@ async function open(name,bytes){
     const r=JSON.parse(new TextDecoder().decode(get(0)));
     if(r.error)throw Error(r.error);
     better=e.len(2)?get(2):null;
+    last=[name,bytes];
     show(name,r,get(1));
   }catch(x){
     engine=x instanceof WebAssembly.RuntimeError?null:engine;
@@ -90,6 +113,7 @@ async function open(name,bytes){
   }
 }
 function show(name,r,lines){
+  const parts=r.model_parts??[];
   $("start").hidden=true;document.body.classList.add("open");
   $("file").textContent=name;
   $("verdict").textContent={ok:"Nothing found that would make it fail",risky:"Risky",fail:"It will fail"}[r.verdict];
@@ -98,14 +122,21 @@ function show(name,r,lines){
     const li=document.createElement("li"),b=document.createElement("button");
     const add=(c,t)=>{const d=document.createElement("div");d.className=c;d.textContent=t;b.append(d);return d};
     const w=add("where",""),s=(t,c)=>{const e=document.createElement("span");e.textContent=t;if(c)e.className=c;w.append(e)};
-    s(f.level=="failure"?"Failure":"Warning",f.level=="failure"?"fail":"risky");s("layer "+f.layer+", "+f.z.toFixed(1)+" mm up");
+    s(f.level=="failure"?"Failure":"Warning",f.level=="failure"?"fail":"risky");s((f.part?f.part+", ":"")+"layer "+f.layer+", "+f.z.toFixed(1)+" mm up");
     add("what",f.text);add("fix",f.fix);
     b.onclick=()=>{for(const o of $("list").querySelectorAll("button"))o.setAttribute("aria-current",o==b);view.focus(f)};
     li.append(b);return li;
   }));
   const h=Math.floor(r.seconds/3600),m=Math.floor(r.seconds/60)%60;
   const size=r.size.map(v=>v.toFixed(0)).join(" x "),model=r.kind=="model",t=r.best_way_up;
-  $("facts").textContent=model?`${size} mm, checked as it lies, solid and without supports${r.support_cm3?`. Supports would fill ${r.support_cm3} cm³`:""}`:`${size} mm, ${r.volume_cm3} cm³ of plastic, about ${h?h+" h ":""}${m} min`;
+  $("facts").textContent=model?`${$("each").checked&&parts.length>1?"Each part checked alone":size+" mm, checked as it lies"}, solid and without supports${r.support_cm3?`. Supports would fill ${r.support_cm3} cm³`:""}`:`${size} mm, ${r.volume_cm3} cm³ of plastic, about ${h?h+" h ":""}${m} min`;
+  const kinds=parts.reduce((n,p)=>n+p.count,0),box=$("parts");
+  $("alone").hidden=parts.length<2&&!$("each").checked;box.hidden=parts.length<2;
+  box.querySelector("summary").textContent=kinds+" parts";
+  box.querySelector("ul").replaceChildren(...parts.map(p=>{
+    const li=document.createElement("li"),a=document.createElement("span"),b=document.createElement("span");
+    a.textContent=(p.count>1?p.count+" x ":"")+p.name;a.title=p.name;if(p.verdict!="ok")a.className=p.verdict;
+    b.textContent=p.size.map(v=>v.toFixed(0)).join(" x ")+" mm";li.append(a,b);return li}));
   $("turn").hidden=!t;$("save").hidden=!better;
   if(t)$("how").textContent=`Turn it ${[["X",t.turn_x],["Y",t.turn_y]].filter(v=>v[1]).map(v=>`${v[1]}° around ${v[0]}`).join(", then ")}. ${{ok:"Then nothing is found that would make it fail.",risky:"Then only warnings are left.",fail:`Something can still fail, but supports would fill only ${t.support_cm3} cm³.`}[t.verdict]}`;
   view??=new View($("gl"));
@@ -201,12 +232,14 @@ function example(){
 }
 
 $("save").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([better],{type:"model/stl"}));a.download=$("file").textContent.replace(/\.[^.]*$/,"")+"-turned.stl";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)};
-const take=f=>f&&f.arrayBuffer().then(b=>open(f.name,new Uint8Array(b)));
+const take=f=>f&&f.arrayBuffer().then(b=>{$("each").checked=false;open(f.name,new Uint8Array(b))});
+$("printer").onchange=()=>{try{localStorage.setItem("printer",$("printer").value)}catch{}last&&open(...last)};
+$("each").onchange=()=>last&&open(...last);
 for(const i of["pick","pick2"])$(i).onchange=e=>{take(e.target.files[0]);e.target.value=""};
 $("demo").onclick=()=>open("shelf-example.gcode",example());
 addEventListener("dragover",e=>{e.preventDefault();document.body.classList.add("drag")});
 addEventListener("dragleave",e=>{if(!e.relatedTarget)document.body.classList.remove("drag")});
 addEventListener("drop",e=>{e.preventDefault();document.body.classList.remove("drag");take(e.dataTransfer.files[0])});
-if(DATA){for(const l of document.querySelectorAll("label.act"))l.hidden=true;show(DATA.name,DATA.report,Uint8Array.from(atob(DATA.lines),c=>c.charCodeAt(0)))}
+if(DATA){$("ask").hidden=true;for(const l of document.querySelectorAll("label.act"))l.hidden=true;show(DATA.name,DATA.report,Uint8Array.from(atob(DATA.lines),c=>c.charCodeAt(0)))}
 </script>
 </html>

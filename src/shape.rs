@@ -4,6 +4,7 @@
 use crate::check::{Finding, Level, Limits, Report, check as check_print};
 use crate::gcode::{Layer, Line, Print};
 use crate::model::{Tri, V, bounds, cross, dot, sub};
+use crate::near::open_edges;
 
 /// Layers as most people print them.
 const LAYER: f32 = 0.2;
@@ -499,7 +500,7 @@ impl<'a> Mesh<'a> {
             let places = gather(spots, least);
             let Some(&(p, d)) = places.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
             let level = if d < fail { Level::Failure } else { Level::Warning };
-            found.push(Finding { code, level, layer: (p[2] / LAYER) as usize + 1, z: p[2], at: [p[0], p[1]], value: d, unit: "mm", text: say(d), fix, count: places.len() });
+            found.push(Finding { code, level, layer: (p[2] / LAYER) as usize + 1, z: p[2], at: [p[0], p[1]], value: d, unit: "mm", text: say(d), fix, count: places.len(), part: None });
         };
         note("thin-wall", walls, lim.wall[1], &|d| format!("a wall is only {d:.2} mm thick, less than one line of plastic: slicers widen it or leave it out"), "make the wall at least as thick as the nozzle is wide, better twice that");
         note("narrow-gap", gaps, 0.0, &|d| format!("a gap of only {d:.2} mm may close up: both sides stick together"), "widen the gap to 0.3 mm or more where parts must move");
@@ -507,24 +508,9 @@ impl<'a> Mesh<'a> {
 
     /// Notes edges where the surface does not close.
     fn faults(&self, found: &mut Vec<Finding>) {
-        let name = |v: V| v.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, c| {
-            let h = (h ^ (c + 0.0).to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            h ^ h >> 29
-        });
-        let mut edges: Vec<(u64, u64, i8, u32)> = vec![];
-        for (i, t) in self.tris.iter().enumerate() {
-            let n = t.map(name);
-            for k in 0..3 {
-                let (a, b) = (n[k], n[(k + 1) % 3]);
-                if a != b {
-                    edges.push((a.min(b), a.max(b), if a < b { 1 } else { -1 }, i as u32 * 3 + k as u32));
-                }
-            }
-        }
-        edges.sort_unstable();
-        let open: Vec<u32> = edges.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).filter(|g| g.iter().map(|e| e.2 as i32).sum::<i32>() != 0).map(|g| g[0].3).collect();
+        let open = open_edges(self.tris);
         if let Some(&e) = open.first() {
-            let p = self.tris[e as usize / 3][e as usize % 3];
+            let p = self.tris[e.0][e.1];
             let count = open.len();
             found.push(Finding {
                 code: "open-mesh",
@@ -537,6 +523,7 @@ impl<'a> Mesh<'a> {
                 text: format!("the surface does not close at {count} edges: the slicer may fill or leave out parts"),
                 fix: "repair the model in your slicer or CAD program, then check again",
                 count: 1,
+                part: None,
             });
         }
     }

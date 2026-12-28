@@ -7,3 +7,4 @@
 *.xlsm binary
 tests/** -text
 bench/inputs/** -text
+.githooks/* text eol=lf

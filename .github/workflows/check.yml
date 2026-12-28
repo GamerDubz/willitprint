@@ -19,6 +19,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown
       - run: bash build.sh
+      - name: The sizes must stay under the limits in bench/limits.json
+        run: $(command -v python || command -v python3) bench/guard.py --size
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
       - run: node tests/web.mjs
+      - run: node tests/plugin.mjs

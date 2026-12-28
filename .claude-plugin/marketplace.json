@@ -1,0 +1,14 @@
+{
+  "name": "willitprint",
+  "description": "Tell whether a 3D print will fail, before and after slicing.",
+  "owner": {
+    "name": "GamerDubz"
+  },
+  "plugins": [
+    {
+      "name": "willitprint",
+      "source": "./",
+      "description": "Tell whether a 3D print will fail, before and after slicing."
+    }
+  ]
+}

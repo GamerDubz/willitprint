@@ -4,10 +4,13 @@ pub mod check;
 pub mod gcode;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
+pub mod job;
 pub mod json;
 pub mod mcp;
 pub mod model;
+pub mod near;
 pub mod png;
+pub mod printer;
 pub mod shape;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
@@ -16,6 +19,8 @@ pub mod zip;
 
 pub use check::{Finding, Level, Limits, Report, check};
 pub use gcode::{Print, read};
+pub use job::Job;
+pub use printer::{Clearance, Fit, Printer};
 use json::quote;
 use shape::Advice;
 
@@ -25,20 +30,16 @@ pub struct Checked {
     pub report: Report,
     pub advice: Option<Advice>,
     pub tris: Vec<model::Tri>,
+    /// The parts of a model.
+    pub parts: Vec<job::Note>,
+    pub fits: Vec<job::Measured>,
+    /// The parts were checked one by one, and lie side by side in `tris`.
+    pub each: bool,
 }
 
 /// Checks a sliced file or a model. `limits` gets the material the file names and says what to allow.
 pub fn check_file(data: &[u8], limits: impl FnOnce(&mut Print) -> Result<Limits, String>) -> Result<Checked, String> {
-    if model::is_model(data) {
-        let lim = limits(&mut Print::default())?;
-        let tris = model::load(data)?;
-        let (print, report, advice) = shape::check(&tris, &lim)?;
-        return Ok(Checked { print, report, advice: Some(advice), tris });
-    }
-    let mut print = read(data)?;
-    let lim = limits(&mut print)?;
-    let report = check(&print, &lim);
-    Ok(Checked { print, report, advice: None, tris: vec![] })
+    job::run(data, limits, &job::Job::default())
 }
 
 impl Checked {
@@ -51,6 +52,19 @@ impl Checked {
             });
             o.pop();
             o += &format!(r#","kind":"model","support_cm3":{:.2},"best_way_up":{best}}}"#, cm3(a.support));
+            if !self.parts.is_empty() {
+                o.pop();
+                let list: Vec<_> = self.parts.iter().map(|p| {
+                    let best = p.best.as_ref().map(|t| format!(r#","best_way_up":{{"turn_x":{},"turn_y":{},"verdict":"{}"}}"#, t.x, t.y, t.verdict)).unwrap_or_default();
+                    format!(r#"{{"name":{},"count":{},"size":[{:.1},{:.1},{:.1}],"volume_cm3":{:.2},"triangles":{},"pieces":{},"through_holes":{},"open_edges":{},"shared_edges":{},"area_cm2":{:.2},"verdict":"{}","findings":{}{best}}}"#, quote(&p.name), p.count, p.size[0], p.size[1], p.size[2], cm3(p.volume), p.skin.triangles, p.skin.pieces, p.skin.holes.map_or("null".into(), |h| h.to_string()), p.skin.open, p.skin.shared, p.skin.area / 100.0, p.verdict, p.findings)
+                }).collect();
+                o += &format!(r#","model_parts":[{}]}}"#, list.join(","));
+            }
+            if !self.fits.is_empty() {
+                o.pop();
+                let list: Vec<_> = self.fits.iter().map(|f| format!(r#"{{"a":{},"b":{},"kind":"{}","gap_mm":{},"overlap_mm":{:.2},"wanted_mm":{:.2},"verdict":"{}"}}"#, quote(&f.a), quote(&f.b), f.kind, f.gap.map_or("null".into(), |g| format!("{g:.2}")), f.overlap, f.wanted, f.verdict)).collect();
+                o += &format!(r#","fits":[{}]}}"#, list.join(","));
+            }
         }
         o
     }
@@ -59,7 +73,7 @@ impl Checked {
         let Some(a) = &self.advice else { return to_text(name, &self.print, &self.report) };
         let s = self.report.size;
         let mut o = findings(name, &self.report);
-        o += &format!("  model of {:.0} x {:.0} x {:.0} mm, {:.1} cm3, checked as it lies and without supports", s[3] - s[0], s[4] - s[1], s[5], self.report.volume / 1000.0);
+        o += &format!("  model of {:.0} x {:.0} x {:.0} mm, {:.1} cm3, {}", s[3] - s[0], s[4] - s[1], s[5], self.report.volume / 1000.0, if self.each { "each part checked alone, as it lies and without supports" } else { "checked as it lies and without supports" });
         o += &if a.support > 1.0 { format!("; supports would fill {:.1} cm3\n", a.support / 1000.0) } else { "\n".into() };
         if let Some(t) = &a.best {
             let then = match t.verdict {
@@ -69,6 +83,35 @@ impl Checked {
             };
             let turn: Vec<_> = [("X", t.x), ("Y", t.y)].iter().filter(|x| x.1 != 0.0).map(|(k, v)| format!("{v} degrees around {k}")).collect();
             o += &format!("  better: turn it {}: {then} ({:.1} cm3 of support). --turned OUT.stl saves it that way\n", turn.join(", then "), t.support / 1000.0);
+        }
+        for p in self.parts.iter().filter(|_| self.parts.len() > 1) {
+            let turn = p.best.as_ref().map(|t| format!("; better turned {} degrees around X, then {} around Y", t.x, t.y)).unwrap_or_default();
+            o += &format!("  {:5} {}{}: {:.0} x {:.0} x {:.0} mm, {:.1} cm3{turn}\n", p.verdict, p.name, if p.count > 1 { format!(" ({} alike)", p.count) } else { String::new() }, p.size[0], p.size[1], p.size[2], p.volume / 1000.0);
+        }
+        for f in &self.fits {
+            let gap = f.gap.map_or("not measured".into(), |g| format!("{g:.2} mm at each side"));
+            o += &format!("  {:5} {} and {}, {} fit: {gap}, wants {:.2} mm\n", f.verdict, f.a, f.b, f.kind, f.wanted);
+        }
+        o
+    }
+
+    /// For parts checked one by one: a file name and an STL file for each kind, the best way up, and how often it is needed.
+    pub fn turned_parts(&self) -> Vec<(String, usize, Vec<u8>)> {
+        let mut o: Vec<(String, usize, Vec<u8>)> = vec![];
+        for p in self.parts.iter().filter(|_| self.each) {
+            let t = &self.tris[p.tris.clone()];
+            let tris = p.best.as_ref().map_or_else(|| t.to_vec(), |b| shape::turned(t, b.x, b.y));
+            let low = model::bounds(&tris)[0];
+            let flat: Vec<model::Tri> = tris.iter().map(|t| t.map(|v| model::sub(v, low))).collect();
+            // The name comes from the model file: only letters that are safe in the name of a file.
+            let name: String = p.name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(60).collect();
+            let mut free = name.clone();
+            let mut n = 2;
+            while o.iter().any(|x| x.0.eq_ignore_ascii_case(&format!("{free}.stl"))) {
+                free = format!("{name}-{n}");
+                n += 1;
+            }
+            o.push((format!("{free}.stl"), p.count, model::to_stl(&flat)));
         }
         o
     }
@@ -89,8 +132,9 @@ pub fn to_json(p: &Print, r: &Report) -> String {
         .map(|f| {
             let level = if f.level == Level::Failure { "failure" } else { "warning" };
             format!(
-                r#"{{"code":"{}","level":"{level}","layer":{},"z":{:.2},"x":{:.1},"y":{:.1},"value":{:.2},"unit":"{}","count":{},"text":{},"fix":{}}}"#,
-                f.code, f.layer, f.z, f.at[0], f.at[1], f.value, f.unit, f.count, quote(&f.text), quote(f.fix)
+                r#"{{"code":"{}","level":"{level}","layer":{},"z":{:.2},"x":{:.1},"y":{:.1},"value":{:.2},"unit":"{}","count":{},"text":{},"fix":{}{}}}"#,
+                f.code, f.layer, f.z, f.at[0], f.at[1], f.value, f.unit, f.count, quote(&f.text), quote(f.fix),
+                f.part.as_ref().map(|p| format!(",\"part\":{}", quote(p))).unwrap_or_default()
             )
         })
         .collect();
@@ -129,7 +173,7 @@ fn findings(name: &str, r: &Report) -> String {
     for f in &r.findings {
         let more = if f.count > 1 && f.code != "too-quick" { format!(" ({} places)", f.count) } else { String::new() };
         let mark = if f.level == Level::Failure { "FAIL" } else { "warn" };
-        o += &format!("  {mark}  layer {} (z {:.1}) at x {:.0} y {:.0}: {}{more}\n        {}\n", f.layer, f.z, f.at[0], f.at[1], f.text, f.fix);
+        o += &format!("  {mark}  layer {} (z {:.1}) at x {:.0} y {:.0}{}: {}{more}\n        {}\n", f.layer, f.z, f.at[0], f.at[1], f.part.as_ref().map(|p| format!(" on {p}")).unwrap_or_default(), f.text, f.fix);
     }
     o
 }

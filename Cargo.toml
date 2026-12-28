@@ -1,6 +1,6 @@
 [package]
 name = "willitprint"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/GamerDubz/willitprint"
@@ -8,7 +8,7 @@ keywords = ["3d-printing", "gcode", "stl", "mcp", "wasm"]
 categories = ["command-line-utilities"]
 rust-version = "1.99"
 description = "Check sliced 3D prints for failures before printing"
-exclude = [".github", "bench", "tools"]
+exclude = [".agents", ".claude-plugin", ".codex-plugin", ".githooks", ".github", ".mcp.json", "bench", "docs", "skills", "tools"]
 
 [profile.release]
 opt-level = 3

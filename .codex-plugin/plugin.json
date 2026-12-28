@@ -1,0 +1,24 @@
+{
+  "name": "willitprint",
+  "version": "1.1.0",
+  "description": "Tell whether a 3D print will fail, before and after slicing.",
+  "author": {
+    "name": "GamerDubz"
+  },
+  "repository": "https://github.com/GamerDubz/willitprint",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "WillItPrint",
+    "shortDescription": "Checks 3D prints before you print",
+    "longDescription": "Checks models and sliced files for parts in mid-air, thin walls, tipping, tight fits and your own printer. It does not slice: use your own slicer.",
+    "developerName": "GamerDubz",
+    "category": "Design",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/GamerDubz/willitprint"
+  }
+}

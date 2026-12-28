@@ -39,6 +39,11 @@ const middle = (list) => {
  */
 export async function run(app, cases) {
   const flags = process.argv.slice(2);
+  if (flags.includes("--list")) {
+    // For bench/guard.py.
+    console.log(JSON.stringify({ cwd: work, cases: cases.map(({ name, args, writes = [], exit = 0 }) => ({ name, args, writes, exit })) }));
+    return;
+  }
   const value = (name) => (flags.includes(name) ? flags[flags.indexOf(name) + 1] : undefined);
   const runs = Number(value("--runs") ?? 9);
   if (!(runs >= 1)) throw new Error("--runs takes a number");

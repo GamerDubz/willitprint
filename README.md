@@ -12,7 +12,7 @@ hook.gcode: WILL FAIL
 ```
 
 It reads the file your printer gets (`.gcode`, or a sliced `.3mf`) from Cura, PrusaSlicer, OrcaSlicer or Bambu Studio, and prints it
-on a grid in memory, layer by layer. It also reads models that are not sliced yet (`.stl`, `.3mf`, `.obj`), and says which way up they print best. One small program, no dependencies, nothing leaves your computer.
+on a grid in memory, layer by layer. It also reads models that are not sliced yet (`.stl`, `.3mf`, `.obj`, `.glb`), and says which way up they print best. One small program, no dependencies, nothing leaves your computer.
 
 ## Install
 
@@ -21,6 +21,20 @@ Or install it from [crates.io](https://crates.io/crates/willitprint) with Rust 1
 
 ```
 cargo install willitprint
+```
+
+### As a plugin for Claude Code or Codex
+
+The plugin has the MCP server and a small skill that tells an agent how to work with it. The plugin needs the program: `willitprint` must be on the PATH, as `cargo install willitprint` puts it.
+
+```
+claude plugin marketplace add GamerDubz/willitprint
+claude plugin install willitprint@willitprint
+```
+
+```
+codex plugin marketplace add GamerDubz/willitprint
+codex plugin add willitprint@willitprint
 ```
 
 ## What it checks
@@ -43,10 +57,42 @@ supports, and also:
 | thin-wall | a wall thinner than one line of plastic (0.4 mm) |
 | narrow-gap | a gap so narrow (0.25 mm) that both sides may stick together |
 | open-mesh | the surface has holes, so the slicer may fill or leave out parts |
+| inside-out | a piece with its surface turned inwards, which a slicer may leave out |
 | best way up | how to turn the model so that it prints without supports, or with far fewer |
 
 **What it cannot see:** wet filament, a dirty plate, a clogged nozzle, a badly levelled bed. "OK" means that nothing in the file
 makes it fail. `weak-grip`, `too-quick` and `narrow-gap` are rules of thumb; every limit can be changed with `--set`.
+
+When a model has several parts, each finding names the part it is on, as the file calls it, and every part is listed with its size, volume
+and surface: pieces, holes through it, open edges.
+
+## Your printer, your fits, your slice
+
+All of this is optional.
+
+**Printer.** `--printer a1` also checks that the model fits the plate, turned on it if need be, and that a sliced file was made for that printer:
+nozzle, plate, height, layers, and the corner that some printers keep for themselves. `willitprint printers` lists the nine it knows, all with
+a 0.4 mm nozzle; for another, give a JSON file: `{"name":"Mine","bed_mm":[220,220,250],"nozzle_mm":0.4}`.
+
+**Parts.** `--each` checks the parts of an assembly one by one, each alone on the plate, instead of as they stand in the file.
+
+**Fits.** `--fit Lid,Box=slide` measures the gap between two parts of a model that is saved put together, and says whether it is too tight, too loose
+or none at all. There are press (0.05 mm at each side), snug (0.10), slide (0.20) and free (0.35). Those are starting values. For your own
+printer, print `willitprint coupon coupon.stl`, a pin with eight rings, and give what you find with `--clearance slide=0.15`. If you use
+[print3d](https://github.com/mfranzon/print3d), the clearances it keeps are used by themselves.
+
+**After slicing.** `willitprint part.gcode --model part.stl` tells whether the sliced file is that model, at its own size and with every part.
+Turning or moving it on the plate is fine.
+
+willitprint does not slice, and no slicer comes with it: use yours, and check before and after. [docs/pipeline.md](docs/pipeline.md) goes the whole
+way with an example: build, check, slice, check again, and make a building manual.
+
+```
+willitprint clock.3mf --each --printer a1
+willitprint clock.3mf --fit "Hand,Shaft=press"
+willitprint clock.3mf --each --turned parts/       every part as a file of its own, the best way up
+willitprint clock.gcode --model clock.3mf --printer a1
+```
 
 ## Use
 
@@ -79,6 +125,9 @@ exported report viewer data on the same G-code.
 
 ## How well it works
 
+`--model` was tried on real Cura 5.4 slices of the two models in `bench/inputs`, one also turned by 45 degrees and one scaled to 90%, and of the coupon: all six
+answers were right. Fits are measured on computed parts, to 0.01 mm there; no printed fit has been compared yet.
+
 It was tested on 39 models sliced with Cura 5.4: 20 used to set the limits, and 19 made afterwards, of which it got 18 right at first.
 The miss was a bug in measuring bridges; with that fixed it is right on all 39. Those are computed models, not real prints: nobody has yet compared it with a pile of failed prints. If it is wrong about one of yours, please
 send the file.
@@ -97,12 +146,12 @@ the browser version, already loaded, in Node 24.
 
 | | Program | WASM |
 |---|---:|---:|
-| Cylinder, sliced (1.4 MB) | 36.8 ms | 28.1 ms |
-| Gyroid infill, sliced (2.7 MB) | 65.2 ms | 71.0 ms |
-| Hook, model | 62.8 ms | 124.3 ms |
-| Cylinder, model | 37.3 ms | 23.1 ms |
-| Large plate, sliced (122 MiB) | 1,247.5 ms | 2,126.7 ms |
-| Size on disk (Windows) | 772 KiB | 260 KiB |
+| Cylinder, sliced (1.4 MB) | 42.7 ms | 30.8 ms |
+| Gyroid infill, sliced (2.7 MB) | 61.0 ms | 66.7 ms |
+| Hook, model | 58.7 ms | 120.2 ms |
+| Cylinder, model | 35.5 ms | 22.4 ms |
+| Large plate, sliced (122 MiB) | 1,132.3 ms | 1,903.5 ms |
+| Size on disk (Windows) | 1,156 KiB | 431 KiB |
 
 Run `node bench/bench.mjs` after building. It also checks that no result has changed; every sample is in `bench/results.json`. The inputs are in
 `bench/inputs`, except the large plate: its G-code is too large to keep here, and that case is skipped without it.
@@ -110,4 +159,4 @@ Models as large as a printer take longer: 1 to 16 seconds for the largest printe
 
 ## License
 
-MIT. To help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+MIT. The printers' sizes and the idea of named fits come from [print3d](https://github.com/mfranzon/print3d) (MIT). To help, see [CONTRIBUTING.md](CONTRIBUTING.md).
